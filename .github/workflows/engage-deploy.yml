@@ -54,7 +54,7 @@ jobs:
           WITH_CRON: ${{ inputs.with_cron }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, re
           p = 'engage-cf/wrangler.toml'
           t = open(p).read().replace('__KV_ID__', open('kv-id.txt').read().strip())
           raw = (os.environ.get('FACTS_JSON_IN') or '[]').strip() or '[]'
@@ -63,7 +63,8 @@ jobs:
               if not isinstance(facts, list): facts = []
           except Exception:
               facts = []
-          t = t.replace('FACTS_JSON = "[]"', 'FACTS_JSON = ' + json.dumps(json.dumps(facts)))
+          if facts:
+              t = re.sub(r'FACTS_JSON = ".*"', 'FACTS_JSON = ' + json.dumps(json.dumps(facts)), t, count=1)
           if str(os.environ.get('WITH_CRON', 'true')).lower() != 'true':
               t = t.replace('[triggers]\ncrons = ["22 5,9,13,17 * * *"]\n', '')
           open(p, 'w').write(t)
