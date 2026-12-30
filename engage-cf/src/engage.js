@@ -8,8 +8,8 @@
 // then code-enforced gates (links, length, grounding overlap, rate caps,
 // quiet hours) before anything posts. Fallback ladder: AI model ladder
 // -> length repair -> deduped template bank -> fail-closed (no journal, no post).
-// REVIEW_MODE=queue (default): actions wait for POST /approve?id=…
-// REVIEW_MODE=auto: post immediately after gates pass.
+// REVIEW_MODE=auto (owner directive 2026-12-29: all posting automated):
+// post immediately after gates pass. REVIEW_MODE=queue: wait for /approve.
 // Kill switch: ENGAGE_ENABLED must be exactly "1".
 
 const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
@@ -223,6 +223,20 @@ async function maybeGreet(env, s, facts, rng) {
     };
     s.log.push(entry);
     await saveState(env, s);
+    if (env.REVIEW_MODE === 'auto') {
+      // Owner directive (2026-12-29): all posting automated. Greetings still
+      // passed every gate above (link-free, grounded, deduped, 1 mention);
+      // only the human approval step is skipped. If the day counter is
+      // unreadable, stay queued (fail-safe to review) rather than uncapped.
+      const dayKey = `engage-day-${nowIso().slice(0, 10)}`;
+      let dayCount = null;
+      try { dayCount = parseInt(await env.ENGAGE_KV.get(dayKey) || '0', 10); } catch (e) {}
+      if (dayCount !== null) {
+        const out = await postEntry(env, s, entry, dayKey, dayCount);
+        return { ...out, greet: handle };
+      }
+      console.log('[engage] greet queued (auto-post deferred: day counter unreadable)');
+    }
     console.log(`[engage] greet queued for @${handle}: ${entry.id}`);
     return { queued: entry.id, greet: handle };
   } catch (e) {

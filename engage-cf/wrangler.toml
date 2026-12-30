@@ -15,7 +15,7 @@ binding = "AI"
 [vars]
 PIXELFED_INSTANCE = "pixelfed.social"
 ENGAGE_ENABLED = "1"
-REVIEW_MODE = "queue"
+REVIEW_MODE = "auto"
 MAX_ACTIONS_DAY = "6"
 FACTS_JSON = "[\"LeadLoom is a Cloudflare-native lead intake system.\", \"It runs serverless on Workers and D1, so there are no servers to babysit.\", \"New leads land in one place, ready to work.\"]"
 TARGETS_JSON = "[]"
