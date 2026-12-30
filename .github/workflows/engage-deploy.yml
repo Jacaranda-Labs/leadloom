@@ -2,16 +2,16 @@ name: engage-deploy
 # One-shot (workflow_dispatch) deploy of the grounded engage-cf worker.
 # Required repo secrets: CLOUDFLARE_API_TOKEN (or CF_API_TOKEN) and
 # CLOUDFLARE_ACCOUNT_ID (or CF_ACCOUNT_ID). Optional: ENGAGE_TRIGGER_KEY.
-# The worker stays silent until FACTS_JSON is set here and a PIXELFED_TOKEN
-# secret is put on the worker. See engage-cf/README.md in the master repo
-# layout: posts are queued for review by default (REVIEW_MODE=queue).
-on:
+# The worker stays silent until its PIXELFED_TOKEN secret is set.
+# NOTE (mechanism-audit repo): engage-mecha is already deployed on this
+# Cloudflare account; dispatching there would create a duplicate worker.
+"on":
   workflow_dispatch:
     inputs:
       facts_json:
-        description: 'FACTS_JSON array, e.g. ["Claim one.", "Claim two."] (empty = silent)'
+        description: 'FACTS_JSON array (empty = keep facts baked in wrangler.toml)'
         required: false
-        default: '[]'
+        default: ''
       with_cron:
         description: 'Enable 4x/day cron (disable if account is at the cron-trigger limit)'
         type: boolean
@@ -20,11 +20,25 @@ on:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    env:
-      CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
-      CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
     steps:
       - uses: actions/checkout@v4
+      - name: Resolve Cloudflare credentials
+        env:
+          CF_TOKEN_PRIMARY: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_TOKEN_ALT: ${{ secrets.CF_API_TOKEN }}
+          CF_ACCT_PRIMARY: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CF_ACCT_ALT: ${{ secrets.CF_ACCOUNT_ID }}
+        run: |
+          token="${CF_TOKEN_PRIMARY:-$CF_TOKEN_ALT}"
+          acct="${CF_ACCT_PRIMARY:-$CF_ACCT_ALT}"
+          if [ -z "$token" ] || [ -z "$acct" ]; then
+            echo "::error::Missing Cloudflare repo secrets (need CLOUDFLARE_API_TOKEN or CF_API_TOKEN, plus CLOUDFLARE_ACCOUNT_ID or CF_ACCOUNT_ID)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "CF_API_TOKEN=$token" >> "$GITHUB_ENV"
+          echo "CF_ACCOUNT_ID=$acct" >> "$GITHUB_ENV"
+          echo "Cloudflare credentials resolved"
       - name: Resolve or create KV namespace
         run: |
           python3 - <<'PY'
@@ -57,12 +71,14 @@ jobs:
           import json, os, re
           p = 'engage-cf/wrangler.toml'
           t = open(p).read().replace('__KV_ID__', open('kv-id.txt').read().strip())
-          raw = (os.environ.get('FACTS_JSON_IN') or '[]').strip() or '[]'
-          try:
-              facts = json.loads(raw)
-              if not isinstance(facts, list): facts = []
-          except Exception:
-              facts = []
+          raw = (os.environ.get('FACTS_JSON_IN') or '').strip()
+          facts = []
+          if raw:
+              try:
+                  v = json.loads(raw)
+                  if isinstance(v, list): facts = v
+              except Exception:
+                  facts = []
           if facts:
               t = re.sub(r'FACTS_JSON = ".*"', 'FACTS_JSON = ' + json.dumps(json.dumps(facts)), t, count=1)
           if str(os.environ.get('WITH_CRON', 'true')).lower() != 'true':
@@ -71,16 +87,20 @@ jobs:
           print('wrangler.toml rendered')
           PY
       - name: Deploy worker
-        uses: cloudflare/wrangler-action@v3
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
-          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
-          workingDirectory: engage-cf
-          command: deploy
-      - name: Set trigger-key secret (if provided)
-        if: ${{ secrets.ENGAGE_TRIGGER_KEY != '' }}
+        working-directory: engage-cf
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ env.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CF_ACCOUNT_ID }}
+        run: npx --yes wrangler@4 deploy
+      - name: Set trigger-key secret (only if ENGAGE_TRIGGER_KEY repo secret exists)
         env:
           ENGAGE_TRIGGER_KEY: ${{ secrets.ENGAGE_TRIGGER_KEY }}
+          CLOUDFLARE_API_TOKEN: ${{ env.CF_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ env.CF_ACCOUNT_ID }}
         working-directory: engage-cf
         run: |
-          printf '%s' "$ENGAGE_TRIGGER_KEY" | npx --yes wrangler@4 secret put PRESS_TRIGGER_KEY
+          if [ -n "$ENGAGE_TRIGGER_KEY" ]; then
+            printf '%s' "$ENGAGE_TRIGGER_KEY" | npx --yes wrangler@4 secret put PRESS_TRIGGER_KEY
+          else
+            echo "No ENGAGE_TRIGGER_KEY repo secret; skipping trigger-key install"
+          fi
