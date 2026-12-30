@@ -1,0 +1,21 @@
+name = "engage-leadloom"
+main = "src/engage.js"
+compatibility_date = "2024-11-01"
+
+[triggers]
+crons = ["22 5,9,13,17 * * *"]
+
+[[kv_namespaces]]
+binding = "ENGAGE_KV"
+id = "__KV_ID__"
+
+[ai]
+binding = "AI"
+
+[vars]
+PIXELFED_INSTANCE = "pixelfed.social"
+ENGAGE_ENABLED = "1"
+REVIEW_MODE = "queue"
+MAX_ACTIONS_DAY = "6"
+FACTS_JSON = "[]"
+TARGETS_JSON = "[]"

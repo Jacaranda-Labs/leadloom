@@ -1,0 +1,85 @@
+name: engage-deploy
+# One-shot (workflow_dispatch) deploy of the grounded engage-cf worker.
+# Required repo secrets: CLOUDFLARE_API_TOKEN (or CF_API_TOKEN) and
+# CLOUDFLARE_ACCOUNT_ID (or CF_ACCOUNT_ID). Optional: ENGAGE_TRIGGER_KEY.
+# The worker stays silent until FACTS_JSON is set here and a PIXELFED_TOKEN
+# secret is put on the worker. See engage-cf/README.md in the master repo
+# layout: posts are queued for review by default (REVIEW_MODE=queue).
+on:
+  workflow_dispatch:
+    inputs:
+      facts_json:
+        description: 'FACTS_JSON array, e.g. ["Claim one.", "Claim two."] (empty = silent)'
+        required: false
+        default: '[]'
+      with_cron:
+        description: 'Enable 4x/day cron (disable if account is at the cron-trigger limit)'
+        type: boolean
+        required: false
+        default: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Resolve or create KV namespace
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          acct, tok = os.environ['CF_ACCOUNT_ID'], os.environ['CF_API_TOKEN']
+          title = 'engage-leadloom-state'
+          def cf(method, path, body=None):
+              data = json.dumps(body).encode() if body else None
+              r = urllib.request.Request(f'https://api.cloudflare.com/client/v4/accounts/{acct}' + path, data=data,
+                  headers={'Authorization': f'Bearer {tok}', 'Content-Type': 'application/json'}, method=method)
+              with urllib.request.urlopen(r, timeout=60) as resp:
+                  return json.loads(resp.read().decode())
+          ns = None
+          for page in range(1, 6):
+              j = cf('GET', f'/storage/kv/namespaces?per_page=100&page={page}')
+              for n in j.get('result') or []:
+                  if n.get('title') == title: ns = n['id']
+              if not (j.get('result') or []): break
+          if not ns:
+              ns = cf('POST', '/storage/kv/namespaces', {'title': title})['result']['id']
+          open('kv-id.txt', 'w').write(ns)
+          print('KV namespace ready:', title)
+          PY
+      - name: Render wrangler.toml (KV id, facts, cron toggle)
+        env:
+          FACTS_JSON_IN: ${{ inputs.facts_json }}
+          WITH_CRON: ${{ inputs.with_cron }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          p = 'engage-cf/wrangler.toml'
+          t = open(p).read().replace('__KV_ID__', open('kv-id.txt').read().strip())
+          raw = (os.environ.get('FACTS_JSON_IN') or '[]').strip() or '[]'
+          try:
+              facts = json.loads(raw)
+              if not isinstance(facts, list): facts = []
+          except Exception:
+              facts = []
+          t = t.replace('FACTS_JSON = "[]"', 'FACTS_JSON = ' + json.dumps(json.dumps(facts)))
+          if str(os.environ.get('WITH_CRON', 'true')).lower() != 'true':
+              t = t.replace('[triggers]\ncrons = ["22 5,9,13,17 * * *"]\n', '')
+          open(p, 'w').write(t)
+          print('wrangler.toml rendered')
+          PY
+      - name: Deploy worker
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN || secrets.CF_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || secrets.CF_ACCOUNT_ID }}
+          workingDirectory: engage-cf
+          command: deploy
+      - name: Set trigger-key secret (if provided)
+        if: ${{ secrets.ENGAGE_TRIGGER_KEY != '' }}
+        env:
+          ENGAGE_TRIGGER_KEY: ${{ secrets.ENGAGE_TRIGGER_KEY }}
+        working-directory: engage-cf
+        run: |
+          printf '%s' "$ENGAGE_TRIGGER_KEY" | npx --yes wrangler@4 secret put PRESS_TRIGGER_KEY
